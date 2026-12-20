@@ -111,7 +111,7 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 		for event := range events {
 			rule := engine.Lookup(event.ServiceName)
 			if edge != nil {
-				event = paired.Sanitize(event)
+				event = edge.Prepare(event)
 				edge.Observe(event, rule != nil)
 			}
 			if rule == nil {
