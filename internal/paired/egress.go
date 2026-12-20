@@ -2,6 +2,7 @@ package paired
 
 import (
 	"github.com/MissionSquad/keensoc/internal/otlp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -50,10 +51,35 @@ func allowedField(k string) bool {
 	return false
 }
 
+// JSON numbers outside the JavaScript safe integer range can collapse
+// distinct nanoseconds. Convert exact integers before the outbox freezes
+// the submission. Never promote an already rounded float to exact evidence.
+func wireTimestamp(value any) any {
+	const limit = 1<<53 - 1
+	switch n := value.(type) {
+	case int:
+		if int64(n) > limit || int64(n) < -limit {
+			return strconv.Itoa(n)
+		}
+	case int64:
+		if n > limit || n < -limit {
+			return strconv.FormatInt(n, 10)
+		}
+	case uint64:
+		if n > limit {
+			return strconv.FormatUint(n, 10)
+		}
+	}
+	return value
+}
+
 func Project(fields map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range fields {
 		if allowedField(k) && scalar(v) {
+			if k == "timestamp" {
+				v = wireTimestamp(v)
+			}
 			out[k] = v
 		}
 	}

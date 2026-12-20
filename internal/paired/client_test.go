@@ -177,7 +177,19 @@ func TestProtocolReplayAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields["password"] = "sensitive"
+	fields["timestamp"] = int64(1789000000000000001)
 	if err := c.Batch(ctx, batcher.Payload{Service: "auth", EventCount: 1, Events: []map[string]any{fields}}); err != nil {
+		t.Fatal(err)
+	}
+	replies <- "retry"
+	if err := c.deliver(ctx); err != nil {
+		t.Fatal(err)
+	}
+	firstBatch := string(<-requests)
+	if !strings.Contains(firstBatch, `"timestamp":"1789000000000000001"`) {
+		t.Fatal("lost nanosecond precision")
+	}
+	if _, err := db.Exec("UPDATE edge_outbox SET retry_at=0"); err != nil {
 		t.Fatal(err)
 	}
 	replies <- receipt
@@ -185,15 +197,21 @@ func TestProtocolReplayAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch := string(<-requests)
-	if strings.Contains(batch, "sensitive") || !strings.Contains(batch, "192.0.2.2") || strings.Contains(batch, "message") {
+	if firstBatch != batch || strings.Contains(batch, "sensitive") || !strings.Contains(batch, "192.0.2.2") || strings.Contains(batch, "message") {
 		t.Fatal(batch)
 	}
+	if prepared := c.Prepare(event); prepared.Body != "" || prepared.Attributes["token"] != nil {
+		t.Fatal("preparing an event must preserve paired redaction")
+	}
+	c.Prepare(otlp.Event{ServiceName: "auth", SignalType: "log", Body: "   "})
+	c.Prepare(otlp.Event{ServiceName: "auth", SignalType: "trace"})
 	c.Evaluated("auth", true)
 	c.Evaluated("auth", false)
 	replies <- `{}`
 	if err := c.heartbeat(ctx); err == nil {
 		t.Fatal("accepted invalid heartbeat")
 	}
+	c.Prepare(otlp.Event{ServiceName: "unknown", SignalType: "log"})
 	var failed map[string]any
 	if err := json.Unmarshal(<-requests, &failed); err != nil {
 		t.Fatal(err)
@@ -207,6 +225,9 @@ func TestProtocolReplayAndScope(t *testing.T) {
 	if err := json.Unmarshal([]byte(ack), &retry); err != nil || retry["counterWindowId"] == nil || retry["counterWindowId"] != failed["counterWindowId"] {
 		t.Fatal("lost counter window on retry")
 	}
+	if strings.Contains(ack, "sensitive") || !strings.Contains(ack, `"sourceQuality":[{"serviceName":"auth","events":3,"logs":2,"emptyBodies":1}]`) {
+		t.Fatal("retry leaked data or changed source quality window")
+	}
 	if !strings.Contains(ack, `"auth":{"evaluated":2,"dropped":1}`) || !strings.Contains(ack, `"auth":4`) || !strings.Contains(ack, `"batchesDispatchedLastHour":1`) {
 		t.Fatal(ack)
 	}
@@ -219,7 +240,7 @@ func TestProtocolReplayAndScope(t *testing.T) {
 	if err := c.heartbeat(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if sent := string(<-requests); !strings.Contains(sent, "cmd1") || !strings.Contains(sent, `"serviceCounters":{}`) {
+	if sent := string(<-requests); !strings.Contains(sent, "cmd1") || !strings.Contains(sent, `"serviceCounters":{}`) || !strings.Contains(sent, `"sourceQuality":[{"serviceName":"unknown","events":1,"logs":1,"emptyBodies":1}]`) {
 		t.Fatal("missing command acknowledgement")
 	}
 	for _, label := range []string{"edge heartbeat", "learning sample queued", "edge submission accepted", "candidate validated", "candidate rejected", "approved rule applied", "relearning requested"} {
@@ -250,5 +271,31 @@ func TestProtocolReplayAndScope(t *testing.T) {
 	cfg.EdgeURL = ""
 	if _, err := connect(); err == nil {
 		t.Fatal("paired to standalone downgrade")
+	}
+}
+
+func TestBoundedSourceQuality(t *testing.T) {
+	c := new(Client)
+	for i := 0; i < maxCounterServices+20; i++ {
+		c.Prepare(otlp.Event{ServiceName: fmt.Sprintf("svc-%d", i), SignalType: "log"})
+	}
+	c.Prepare(otlp.Event{ServiceName: "svc-0", SignalType: "trace"})
+	if len(c.quality) != maxCounterServices || c.quality["svc-0"].Events != 2 || c.quality["svc-0"].Logs != 1 {
+		t.Fatal("quality counters exceeded capacity or lost an existing service")
+	}
+}
+
+func TestWireTimestamp(t *testing.T) {
+	const limit = 1<<53 - 1
+	for _, tc := range []struct{ input, want any }{
+		{int64(limit), int64(limit)}, {int64(-limit), int64(-limit)}, {uint64(limit), uint64(limit)},
+		{int64(limit + 1), "9007199254740992"}, {int64(-limit - 1), "-9007199254740992"},
+		{uint64(18446744073709551615), "18446744073709551615"},
+		{float64(limit + 1), float64(limit + 1)}, {"already formatted", "already formatted"},
+	} {
+		projected := Project(Project(map[string]any{"timestamp": tc.input, "user_id": tc.input}))
+		if projected["timestamp"] != tc.want || projected["user_id"] != tc.input {
+			t.Errorf("unexpected wire values for %v: %#v", tc.input, projected)
+		}
 	}
 }

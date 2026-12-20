@@ -24,8 +24,17 @@ import (
 	"github.com/MissionSquad/keensoc/internal/sampler"
 )
 
-var Version = "0.1.2"
+var Version = "0.1.3"
 var denied = errors.New("gateway credential rejected")
+
+const maxCounterServices = 256
+
+type sourceQuality struct {
+	ServiceName string `json:"serviceName"`
+	Events      uint64 `json:"events"`
+	Logs        uint64 `json:"logs"`
+	EmptyBodies uint64 `json:"emptyBodies"`
+}
 
 type serviceCounter struct {
 	Evaluated uint64 `json:"evaluated"`
@@ -34,6 +43,8 @@ type serviceCounter struct {
 type Client struct {
 	lastFailure         string
 	pendingCounters     map[string]serviceCounter
+	pendingQuality      []sourceQuality
+	quality             map[string]sourceQuality
 	counterWindowID     string
 	counterMu           sync.Mutex
 	counters            map[string]serviceCounter
@@ -190,6 +201,32 @@ func (c *Client) post(ctx context.Context, path string, data []byte, want int, d
 	return status, nil
 }
 
+// Prepare measures source body presence before redaction. Only aggregate
+// counts and the service name survive in the pending heartbeat window.
+func (c *Client) Prepare(event otlp.Event) otlp.Event {
+	if validName(event.ServiceName) {
+		empty := event.SignalType == "log" && strings.TrimSpace(event.Body) == ""
+		c.counterMu.Lock()
+		if c.quality == nil {
+			c.quality = make(map[string]sourceQuality)
+		}
+		q, ok := c.quality[event.ServiceName]
+		if ok || len(c.quality) < maxCounterServices {
+			q.ServiceName = event.ServiceName
+			q.Events++
+			if event.SignalType == "log" {
+				q.Logs++
+			}
+			if empty {
+				q.EmptyBodies++
+			}
+			c.quality[event.ServiceName] = q
+		}
+		c.counterMu.Unlock()
+	}
+	return Sanitize(event)
+}
+
 // Evaluated counts actual CEL outcomes, never ingestion losses or evaluation errors.
 func (c *Client) Evaluated(service string, dropped bool) {
 	if dropped {
@@ -201,7 +238,7 @@ func (c *Client) Evaluated(service string, dropped bool) {
 		c.counters = make(map[string]serviceCounter)
 	}
 	value, ok := c.counters[service]
-	if !ok && len(c.counters) >= 256 {
+	if !ok && len(c.counters) >= maxCounterServices {
 		return
 	}
 	value.Evaluated++
@@ -258,11 +295,16 @@ func (c *Client) heartbeat(ctx context.Context) error {
 			c.pendingCounters = map[string]serviceCounter{}
 		}
 		c.counters = nil
+		c.pendingQuality = make([]sourceQuality, 0, len(c.quality))
+		for _, q := range c.quality {
+			c.pendingQuality = append(c.pendingQuality, q)
+		}
+		c.quality = nil
 		c.counterMu.Unlock()
 		c.counterWindowID = rand.Text()
 	}
 	body := map[string]any{
-		"serviceCounters": c.pendingCounters, "counterWindowId": c.counterWindowID,
+		"sourceQuality": c.pendingQuality, "serviceCounters": c.pendingCounters, "counterWindowId": c.counterWindowID,
 		"protocolVersion": 1, "version": Version, "supportsSimulation": true,
 		"configVersions": versions, "acknowledgedCommands": acks, "applyErrors": c.applyErrors,
 		"rawEventsPerSec":           float64(m.RawEvents-c.raw) / window,
@@ -307,6 +349,7 @@ func (c *Client) heartbeat(ctx context.Context) error {
 	}
 	c.raw, c.drops, c.last = m.RawEvents, d, now
 	c.pendingCounters = nil
+	c.pendingQuality = nil
 	for _, id := range acks {
 		if _, err = c.db.ExecContext(ctx, "DELETE FROM edge_commands WHERE id=?", id); err != nil {
 			return err
