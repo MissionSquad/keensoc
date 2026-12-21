@@ -19,9 +19,40 @@ Use the matching production or private HTTPS origin for other installations. For
 
 - First startup requires a successful authenticated POST to `/v1/edge/heartbeat`. The SQLite volume belongs to one gateway on one API origin. On rotation, replace the token and restart. A new token must prove the existing binding before receiving any service names. Use a fresh volume to move to another gateway, client or mode. Protect the volume as sensitive operational data.
 - Every roughly 30 seconds the daemon reports observed rates, queue loss, hourly dispatch count, interval CEL evaluations and drops for up to 256 services, and applied service revisions. Candidates compile without activation. The next heartbeat reports the revision, digest and result without exposing raw expressions. It checks the SHA-256 digest of approved YAML, compiles CEL, commits a newer revision and swaps the running rule. Rejected changes preserve the last good rule and appear on the following heartbeat. Rollback requires a new higher revision. Relearning samples the service while the last approved rule stays active.
-- Samples omit body contents and retain only bounded scalar values for `http.status_code`, `http.response.status_code`, `client.address`, `enduser.id`, `user.id`, `host.name`, `event.type`, `event.outcome` and `service.name`. Attribute values, including user IDs and IPs, may be personal data. Apply upstream redaction where required. CEL evaluates the same projection. Batch output permits `status_code`, `severity_number`, `timestamp`, `source_ip`, `user_id`, `host`, `event_type` and `outcome`.
+- Samples omit body contents and retain only bounded scalar values for `http.status_code`, `http.response.status_code`, `client.address`, `enduser.id`, `user.id`, `host.name`, `event.type`, `event.outcome` and `service.name`, plus the typed attributes under [Network extraction](#network-extraction). Attribute values, including user IDs and IPs, may be personal data. Apply upstream redaction where required. CEL evaluates the same projection. Batch output permits `status_code`, `severity_number`, `timestamp`, `source_ip`, `user_id`, `host`, `event_type` and `outcome` plus the optional network outputs below.
 - Completed samples and batches are written to a SQLite outbox before delivery to `/v1/edge/samples` and `/v1/edge/batches`. Retries retain the same ID and exact bytes until a 202 receipt or permanent validation rejection. A 401 or 403 stops the daemon for operator intervention. Correct access, then restart with the same volume. Monitor logs for retry, overload and rejection errors. HTTP acceptance of OTLP does not guarantee persistence. In-memory items can be lost before flush, and new submissions are dropped if the outbox reaches 1,024 items or 64 MiB of payload. Maximum submission size is 1,900,000 bytes and 1,000 events.
 - Use the control plane to inspect receipt processing and verdicts. A receipt only confirms durable acceptance. The gateway does not hold workflow credentials or perform response actions.
+
+## Network extraction
+
+Deploy Keensoc API `0.2.16` before paired gateway `0.1.4`. Upgrading the gateway makes these attributes available in sanitized learning samples and CEL. **Only fields selected by an approved extraction rule enter a triage batch.** Existing rules keep their current mappings. Review the additional metadata before exporting production data.
+
+| Attribute available to CEL | Example output | Accepted value |
+| --- | --- | --- |
+| `source.address`, `destination.address`, `server.address`, `network.peer.address`, `network.local.address` | `source_ip`, `destination_ip` | IPv4 or IPv6 literal without a zone |
+| `source.port`, `destination.port`, `client.port`, `server.port`, `network.peer.port`, `network.local.port` | `source_port`, `destination_port` | Integer from 0 through 65,535 |
+| `network.transport`, `network.protocol.name` | `protocol` | Recognized protocol such as TCP or UDP, normalized to lowercase |
+| `network.bytes`, `network.packets` | `bytes`, `packets` | Nonnegative integer up to 9,007,199,254,740,991 |
+| `network.tcp.flags` | `tcp_flags` | Flag names such as `SYN,ACK` or an integer mask from 0 through 511 |
+| `source.geo.country.iso_code`, `source.as.number`, `source.reputation` | `source_country`, `source_asn`, `source_reputation` | Two-letter country code, ASN from 1 through 4,294,967,295, or `malicious`, `suspicious`, `benign`, `unknown` respectively |
+
+Use the actual direction of traffic when mapping peer, local, client and server fields. The gateway does not infer direction or perform reputation, geography or ASN lookups. If your exporter supplies other names, map them upstream. Keep existing filters and other useful fields when adding entries under `extraction.fields`.
+
+```yaml
+extraction:
+  fields:
+    timestamp: time_unix_nano
+    severity_number: severity_number
+    source_ip: 'has(attributes["source.address"]) ? attributes["source.address"] : null'
+    destination_ip: 'has(attributes["destination.address"]) ? attributes["destination.address"] : null'
+    source_port: 'has(attributes["source.port"]) ? attributes["source.port"] : null'
+    destination_port: 'has(attributes["destination.port"]) ? attributes["destination.port"] : null'
+    protocol: 'has(attributes["network.transport"]) ? attributes["network.transport"] : null'
+    bytes: 'has(attributes["network.bytes"]) ? attributes["network.bytes"] : null'
+    packets: 'has(attributes["network.packets"]) ? attributes["network.packets"] : null'
+```
+
+The guards omit missing fields without turning them into zeros. Test the proposal with representative traffic and review service rules before approving. After the gateway applies the revision, send fresh traffic and check Network Explorer.
 
 ## Standalone Mission Squad mode
 
@@ -177,10 +208,10 @@ Without both settings, CI warns and publishes to GHCR only. Invalid credentials 
 
 Run `make test` for the race-enabled package and HTTP integration tests, `make vet` for static analysis and `make build` for a CGO-disabled binary. The Go race detector requires CGO for testing. The integration suite uses a local Mission Squad HTTP stand-in and a real SQLite database.
 
-The included GitHub Actions workflow checks pushes and pull requests and publishes Linux amd64 and arm64 images to `ghcr.io/missionsquad/keensoc` on pushes to main and version tags. Each main build publishes the version reported by `make version` alongside `main` and the commit tag. Set `KEENSOC_EDGE_TAG=0.1.3` in the paired Compose environment for this release.
+The included GitHub Actions workflow checks pushes and pull requests and publishes Linux amd64 and arm64 images to `ghcr.io/missionsquad/keensoc` on pushes to main and version tags. Each main build publishes the version reported by `make version` alongside `main` and the commit tag. Set `KEENSOC_EDGE_TAG=0.1.4` in the paired Compose environment for this release.
 
 ```sh
-docker pull ghcr.io/missionsquad/keensoc:0.1.3
+docker pull ghcr.io/missionsquad/keensoc:0.1.4
 ```
 
 Before releasing changed gateway code, update `Version` in `internal/paired/client.go`. A Git tag such as `v0.1.1` must match that value. Rebuilding the same version can replace its Docker tag. Pin a digest for an immutable deployment. The control plane uses a separate image, `ghcr.io/missionsquad/keensoc-api`.
