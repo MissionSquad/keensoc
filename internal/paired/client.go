@@ -24,7 +24,7 @@ import (
 	"github.com/MissionSquad/keensoc/internal/sampler"
 )
 
-var Version = "0.1.3"
+var Version = "0.1.4"
 var denied = errors.New("gateway credential rejected")
 
 const maxCounterServices = 256

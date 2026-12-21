@@ -29,6 +29,12 @@ func attributes(fields map[string]any) map[string]any {
 			if scalar(v) {
 				out[k] = v
 			}
+		default:
+			if name, ok := networkAttributes[k]; ok {
+				if normalized, valid := networkField(name, v); valid {
+					out[k] = normalized
+				}
+			}
 		}
 	}
 	return out
@@ -43,12 +49,17 @@ func Sanitize(event otlp.Event) otlp.Event {
 	return event
 }
 
-func allowedField(k string) bool {
+func legacyField(k string) bool {
 	switch k {
 	case "status_code", "severity_number", "timestamp", "source_ip", "user_id", "host", "event_type", "outcome":
 		return true
 	}
 	return false
+}
+
+func allowedField(k string) bool {
+	_, network := networkOutputs[k]
+	return legacyField(k) || network
 }
 
 // JSON numbers outside the JavaScript safe integer range can collapse
@@ -76,11 +87,13 @@ func wireTimestamp(value any) any {
 func Project(fields map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range fields {
-		if allowedField(k) && scalar(v) {
+		if legacyField(k) && scalar(v) {
 			if k == "timestamp" {
 				v = wireTimestamp(v)
 			}
 			out[k] = v
+		} else if normalized, ok := networkField(networkOutputs[k], v); ok {
+			out[k] = normalized
 		}
 	}
 	return out
