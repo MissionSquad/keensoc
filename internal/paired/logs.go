@@ -14,8 +14,18 @@ import (
 
 // Suspect bodies are withheld in full: structured, escaped and multiline
 // credentials must never survive a partial replacement.
-var credentialKey = regexp.MustCompile(`(?i)(authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?key|cookie|connection[_ -]?string|signature|session[_ -]?(?:id|key|token)|^auth$|private[_ -]?key|^sig$)`)
-var credentialBody = regexp.MustCompile(`(?is)(authorization\s*[:=]|bearer\s+\S+|basic\s+\S+|(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_ -]?(?:key|token)|session[_ -]?(?:id|key|token)|auth|credential|cookie|private[_ -]?key)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
+const credentialNames = `authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?(?:key|token)|cookie|connection[_ -]?string|signature|session[_ -]?(?:id|key|token)|auth|private[_ -]?key|sig`
+
+var credentialKey = regexp.MustCompile(`(?i)(?:` + credentialNames + `)`)
+var credentialBody = regexp.MustCompile(`(?is)(bearer\s+\S+|basic\s+\S+|\b(?:` + credentialNames + `)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
+
+// Inspect escaped fragments conservatively even when they are embedded in
+// ordinary text rather than a complete JSON document. Removing escape slashes
+// for detection covers arbitrarily nested quoted JSON without forwarding its
+// decoded form. Unresolved Unicode escapes are ambiguous and withheld.
+func sensitiveText(value string) bool {
+	return strings.Contains(value, `\u`) || credentialBody.MatchString(strings.ReplaceAll(value, `\`, ""))
+}
 
 func (c *Client) logAllowed(service string) bool {
 	c.captureMu.RLock()
@@ -84,7 +94,7 @@ func (c *Client) addLog(out map[string]any, body string) {
 				}
 				return x
 			case string:
-				if credentialBody.MatchString(x) {
+				if sensitiveText(x) {
 					redacted = true
 					return "[REDACTED]"
 				}
@@ -98,7 +108,7 @@ func (c *Client) addLog(out map[string]any, body string) {
 		if redacted {
 			out["log_redacted"] = true
 		}
-	} else if credentialBody.MatchString(body) || strings.Contains(body, `\u`) {
+	} else if sensitiveText(body) {
 		body = "[REDACTED]"
 		out["log_redacted"] = true
 	}

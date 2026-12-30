@@ -92,3 +92,35 @@ func TestDecodedOTLPLogEvidence(t *testing.T) {
 		t.Fatal("outbound evidence invalid")
 	}
 }
+
+func TestEscapedAndSignedCredentialsAreRedacted(t *testing.T) {
+	c := &Client{}
+	c.setCapture([]string{"auth"})
+	for _, body := range []string{
+		`request payload={\"password\":\"hidden\"}`,
+		`request payload={\\\"password\\\":\\\"hidden\\\"}`,
+		`https://example.invalid/download?sig=private-signature`,
+		`signature=private-signature`,
+		`connection_string=Server=example;Password=hidden`,
+		`authorization=hidden`,
+		`session_id=hidden`,
+		`access_token=hidden`,
+	} {
+		for _, structured := range []bool{false, true} {
+			input := body
+			if structured {
+				encoded, _ := json.Marshal(map[string]any{"message": body, "neighbor": "useful"})
+				input = string(encoded)
+			}
+			event := otlp.Event{ServiceName: "auth", SignalType: "log", Body: input}
+			out := c.Evidence(event, map[string]any{"severity_number": 17})
+			encoded, _ := json.Marshal(out)
+			if out["log_redacted"] != true || strings.Contains(string(encoded), "hidden") || strings.Contains(string(encoded), "private-signature") {
+				t.Fatalf("credential survived structured=%v", structured)
+			}
+			if structured && !strings.Contains(string(encoded), "useful") {
+				t.Fatal("safe JSON neighbor removed")
+			}
+		}
+	}
+}
