@@ -48,9 +48,47 @@ func (c *Client) setCapture(services []string) {
 // Evidence is called only after an approved CEL rule has matched. The input
 // body is never added to the CEL activation, sampling or rule extraction.
 func (c *Client) Evidence(original otlp.Event, fields map[string]any) map[string]any {
+	if fields == nil {
+		return nil
+	}
 	out := Project(fields)
-	if len(out) == 0 {
-		return out
+	observed := func(key string, value any) bool {
+		return original.Attributes[key] == value || original.ResourceAttrs[key] == value
+	}
+	for key, value := range out {
+		textValue, _ := value.(string)
+		placeholder := strings.ToLower(strings.TrimSpace(textValue))
+		switch key {
+		case "host":
+			if (placeholder == "unattributed" || placeholder == "unknown" || placeholder == "") && !observed("host.name", value) {
+				delete(out, key)
+			}
+		case "event_type":
+			if (placeholder == "log" || placeholder == "unknown" || placeholder == "") && !observed("event.type", value) {
+				delete(out, key)
+			}
+		case "outcome":
+			if placeholder == "unset" || placeholder == "unknown" || placeholder == "" {
+				delete(out, key)
+			}
+		case "status_code":
+			if n, ok := unsignedField(value, 999); !ok || n < 100 {
+				delete(out, key)
+			}
+		case "severity_number":
+			if n, ok := unsignedField(value, 24); !ok || n == 0 {
+				delete(out, key)
+			}
+		}
+	}
+	// A matched log remains useful when the generated metadata only contained
+	// placeholders. Carry exact source timing; never invent a timestamp/status.
+	if len(out) == 0 && original.SignalType == "log" {
+		if original.TimestampNano > 0 {
+			out["timestamp"] = wireTimestamp(original.TimestampNano)
+		} else if original.SeverityNumber > 0 && original.SeverityNumber <= 24 {
+			out["severity_number"] = original.SeverityNumber
+		}
 	}
 	if original.SignalType != "log" || !c.logAllowed(original.ServiceName) {
 		return out

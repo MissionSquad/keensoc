@@ -143,3 +143,71 @@ func TestDiagnosticJSONKeysSurvive(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchedMessageSurvivesPlaceholderExtraction(t *testing.T) {
+	c := &Client{}
+	c.setCapture([]string{"auth"})
+	original := otlp.Event{ServiceName: "auth", SignalType: "log", TimestampNano: 1800000000000000001, Body: "connection refused by upstream"}
+	fields := map[string]any{"event_type": "log", "host": "unattributed", "status_code": 0, "outcome": "UNSET"}
+	out := c.Evidence(original, fields)
+	if out["timestamp"] != "1800000000000000001" || out["log_body"] != original.Body {
+		t.Fatal("matched message or exact time lost")
+	}
+	for key := range fields {
+		if _, ok := out[key]; ok {
+			t.Fatal("synthetic placeholder retained", key)
+		}
+	}
+	if c.Evidence(original, nil) != nil {
+		t.Fatal("filtered event captured")
+	}
+	original.TimestampNano = 0
+	out = c.Evidence(original, map[string]any{})
+	if out["log_body"] != original.Body {
+		t.Fatal("message depends on metadata")
+	}
+	original.Attributes = map[string]any{"event.type": "log", "host.name": "unattributed"}
+	out = c.Evidence(original, fields)
+	if out["event_type"] != "log" || out["host"] != "unattributed" {
+		t.Fatal("observed source values removed")
+	}
+	c.setCapture(nil)
+	original.TimestampNano = 1800000000000000001
+	out = c.Evidence(original, fields)
+	if out["log_body"] != nil {
+		t.Fatal("disabled evidence captured")
+	}
+}
+
+func TestApprovedResourceExtractionUsesObservedMetadata(t *testing.T) {
+	engine, _ := filter.New()
+	rule, err := engine.CompileAndValidate(`version: "1.0"
+service_name: auth
+filtering:
+  include_conditions: ["severity_number >= 9"]
+extraction:
+  fields:
+    host: 'resource_attrs["host.name"]'
+    event_type: 'attributes["event.type"]'
+    status_code: 'attributes["http.response.status_code"]'
+    user_id: 'resource_attrs["user.id"]'
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := otlp.Event{ServiceName: "auth", SignalType: "log", SeverityNumber: 17, Body: "upstream failed", Attributes: map[string]any{"event.type": "connection_failure", "http.response.status_code": int64(503), "authorization": "private"}, ResourceAttrs: map[string]any{"host.name": "edge-a", "user.id": "operator", "secret": "private"}}
+	safe := Sanitize(original)
+	if safe.Body != "" || safe.Attributes["authorization"] != nil || safe.ResourceAttrs["secret"] != nil {
+		t.Fatal("private data reached CEL")
+	}
+	fields, err := rule.Evaluate(safe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{}
+	c.setCapture([]string{"auth"})
+	out := c.Evidence(original, fields)
+	if out["host"] != "edge-a" || out["event_type"] != "connection_failure" || out["user_id"] != "operator" || out["status_code"] != int64(503) || out["log_body"] != "upstream failed" {
+		t.Fatal("observed resource/log data lost", out)
+	}
+}
