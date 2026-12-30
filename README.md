@@ -264,3 +264,7 @@ evaluates that candidate without installing it. The validation proof reports
 sample counts, matched and failed event indexes and a reason for each event.
 Approval is still required before activation. Older control planes can omit
 samples and continue using CEL compilation validation.
+
+### Gateway 0.1.5 log evidence
+
+Deploy the log-evidence API before gateway image `ghcr.io/missionsquad/keensoc:0.1.5` (tag `v0.1.5`). Heartbeats advertise `supportsLogCapture:true`; only services returned in `logCaptureServices` capture bodies. Missing lists disable capture, and approvals expire after 90 seconds without renewal. Bodies remain excluded from learning and CEL. Approved matching log events may include `log_body` (8192 UTF-8 bytes), `log_truncated`, and `log_redacted`. JSON secrets are redacted recursively; ambiguous credential-bearing text is withheld in full. Evidence is revalidated before durable enqueue and omitted when transport space is exhausted. Durable retries preserve original bytes; API policy enforces subsequent revocation. No environment change enables capture.

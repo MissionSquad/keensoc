@@ -24,7 +24,7 @@ import (
 	"github.com/MissionSquad/keensoc/internal/sampler"
 )
 
-var Version = "0.1.4"
+var Version = "0.1.5"
 var denied = errors.New("gateway credential rejected")
 
 const maxCounterServices = 256
@@ -41,6 +41,9 @@ type serviceCounter struct {
 	Dropped   uint64 `json:"dropped"`
 }
 type Client struct {
+	captureMu           sync.RWMutex
+	captureUntil        time.Time
+	captureServices     map[string]bool
 	lastFailure         string
 	pendingCounters     map[string]serviceCounter
 	pendingQuality      []sourceQuality
@@ -85,7 +88,8 @@ type validation struct {
 	Error       string      `json:"error,omitempty"`
 }
 type response struct {
-	LastFailure *struct {
+	LogCaptureServices []string `json:"logCaptureServices"`
+	LastFailure        *struct {
 		ReceiptID, Service, Kind, Code string
 		At                             int64
 	}
@@ -150,7 +154,7 @@ func open(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.Eng
 	// the names and revisions of cached services.
 	if gateway != "" && hash != digest(c.token) {
 		var reply response
-		probe, err := json.Marshal(map[string]any{"protocolVersion": 1, "version": Version, "supportsSimulation": true, "gatewayId": gateway})
+		probe, err := json.Marshal(map[string]any{"protocolVersion": 1, "version": Version, "supportsSimulation": true, "supportsLogCapture": true, "gatewayId": gateway})
 		if err != nil {
 			return nil, err
 		}
@@ -305,7 +309,7 @@ func (c *Client) heartbeat(ctx context.Context) error {
 	}
 	body := map[string]any{
 		"sourceQuality": c.pendingQuality, "serviceCounters": c.pendingCounters, "counterWindowId": c.counterWindowID,
-		"protocolVersion": 1, "version": Version, "supportsSimulation": true,
+		"protocolVersion": 1, "version": Version, "supportsSimulation": true, "supportsLogCapture": true,
 		"configVersions": versions, "acknowledgedCommands": acks, "applyErrors": c.applyErrors,
 		"rawEventsPerSec":           float64(m.RawEvents-c.raw) / window,
 		"celDroppedPerSec":          float64(d-c.drops) / window,
@@ -325,6 +329,7 @@ func (c *Client) heartbeat(ctx context.Context) error {
 	if _, err = c.post(ctx, "heartbeat", payload, 200, &reply); err != nil {
 		return err
 	}
+	c.setCapture(nil)
 	if !reply.Success || !validName(reply.GatewayID) || (c.gateway != "" && c.gateway != reply.GatewayID) {
 		return denied
 	}
@@ -338,6 +343,7 @@ func (c *Client) heartbeat(ctx context.Context) error {
 	if c.gateway == "" {
 		c.gateway = reply.GatewayID
 	}
+	c.setCapture(reply.LogCaptureServices)
 	// Only report confirmed heartbeats. Log operational metadata, never events,
 	// bearer tokens, candidate YAML, provider responses or request headers.
 	slog.Info("edge heartbeat", "gateway", c.gateway, "events", m.RawEvents-c.raw,
