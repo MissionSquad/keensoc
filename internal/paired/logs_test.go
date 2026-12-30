@@ -1,7 +1,9 @@
 package paired
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/MissionSquad/keensoc/internal/batcher"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -166,9 +168,9 @@ func TestMatchedMessageSurvivesPlaceholderExtraction(t *testing.T) {
 	if out["log_body"] != original.Body {
 		t.Fatal("message depends on metadata")
 	}
-	original.Attributes = map[string]any{"event.type": "log", "host.name": "unattributed"}
+	original.Attributes = map[string]any{"event.type": "log", "host.name": "observed-host"}
 	out = c.Evidence(original, fields)
-	if out["event_type"] != "log" || out["host"] != "unattributed" {
+	if out["event_type"] != "log" || out["host"] != "observed-host" {
 		t.Fatal("observed source values removed")
 	}
 	c.setCapture(nil)
@@ -209,5 +211,47 @@ extraction:
 	out := c.Evidence(original, fields)
 	if out["host"] != "edge-a" || out["event_type"] != "connection_failure" || out["user_id"] != "operator" || out["status_code"] != int64(503) || out["log_body"] != "upstream failed" {
 		t.Fatal("observed resource/log data lost", out)
+	}
+}
+
+func TestLegacySelectedPlaceholdersRecoverObservedValues(t *testing.T) {
+	c := &Client{}
+	original := otlp.Event{SignalType: "log", SeverityNumber: 21, Attributes: map[string]any{"event.type": "login_failure", "http.status_code": int64(401), "host.name": map[string]any{"nested": "invalid"}}, ResourceAttrs: map[string]any{"host.name": "actual-host", "event.outcome": "failure"}}
+	out := c.Evidence(original, map[string]any{"event_type": "log", "host": "unattributed", "status_code": 0, "outcome": "UNSET", "severity_number": 0})
+	if out["event_type"] != "login_failure" || out["host"] != "actual-host" || out["status_code"] != int64(401) || out["outcome"] != "failure" || out["severity_number"] != int32(21) {
+		t.Fatal("observed values not recovered", out)
+	}
+	if got := c.Evidence(original, map[string]any{"severity_number": 9}); got["host"] != nil || got["status_code"] != nil {
+		t.Fatal("unselected field added")
+	}
+	if err := c.Batch(context.Background(), batcher.Payload{Service: "auth", Events: []map[string]any{{"log_body": "body only"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCELNullFallbackOmitsMissingFields(t *testing.T) {
+	engine, _ := filter.New()
+	rule, err := engine.CompileAndValidate(`version: "1.0"
+service_name: auth
+filtering:
+  include_conditions: ["true"]
+extraction:
+  fields:
+    host: 'resource_attrs["host.name"]'
+    status_code: "'http.status_code' in attributes ? attributes['http.status_code'] : null"
+    user_id: "'user.id' in attributes ? attributes['user.id'] : null"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := otlp.Event{SignalType: "log", ResourceAttrs: map[string]any{"host.name": "actual-host"}, Attributes: map[string]any{}}
+	fields, err := rule.Evaluate(Sanitize(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{}
+	out := c.Evidence(original, fields)
+	if out["host"] != "actual-host" || len(out) != 1 {
+		t.Fatal("null fallback retained or real metadata lost", out)
 	}
 }

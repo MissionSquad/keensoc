@@ -52,32 +52,62 @@ func (c *Client) Evidence(original otlp.Event, fields map[string]any) map[string
 		return nil
 	}
 	out := Project(fields)
-	observed := func(key string, value any) bool {
-		return original.Attributes[key] == value || original.ResourceAttrs[key] == value
+	safe := Sanitize(original)
+	recoverSelected := func(field string, keys ...string) {
+		delete(out, field)
+		for _, key := range keys {
+			for _, source := range []map[string]any{safe.Attributes, safe.ResourceAttrs} {
+				value, ok := source[key]
+				if !ok || !scalar(value) {
+					continue
+				}
+				if field == "status_code" {
+					n, valid := unsignedField(value, 999)
+					if valid && n >= 100 {
+						out[field] = value
+						return
+					}
+					continue
+				}
+				text, valid := value.(string)
+				if !valid || strings.TrimSpace(text) == "" {
+					continue
+				}
+				normalized := strings.ToLower(strings.TrimSpace(text))
+				if normalized == "unknown" || normalized == "unset" || normalized == "unattributed" {
+					continue
+				}
+				out[field] = text
+				return
+			}
+		}
 	}
 	for key, value := range out {
-		textValue, _ := value.(string)
-		placeholder := strings.ToLower(strings.TrimSpace(textValue))
+		text, _ := value.(string)
+		placeholder := strings.ToLower(strings.TrimSpace(text))
 		switch key {
 		case "host":
-			if (placeholder == "unattributed" || placeholder == "unknown" || placeholder == "") && !observed("host.name", value) {
-				delete(out, key)
+			if placeholder == "unattributed" || placeholder == "unknown" || placeholder == "" {
+				recoverSelected(key, "host.name")
 			}
 		case "event_type":
-			if (placeholder == "log" || placeholder == "unknown" || placeholder == "") && !observed("event.type", value) {
-				delete(out, key)
+			if placeholder == "log" || placeholder == "unknown" || placeholder == "" {
+				recoverSelected(key, "event.type")
 			}
 		case "outcome":
 			if placeholder == "unset" || placeholder == "unknown" || placeholder == "" {
-				delete(out, key)
+				recoverSelected(key, "event.outcome")
 			}
 		case "status_code":
 			if n, ok := unsignedField(value, 999); !ok || n < 100 {
-				delete(out, key)
+				recoverSelected(key, "http.response.status_code", "http.status_code")
 			}
 		case "severity_number":
 			if n, ok := unsignedField(value, 24); !ok || n == 0 {
 				delete(out, key)
+				if original.SeverityNumber > 0 && original.SeverityNumber <= 24 {
+					out[key] = original.SeverityNumber
+				}
 			}
 		}
 	}
@@ -86,7 +116,8 @@ func (c *Client) Evidence(original otlp.Event, fields map[string]any) map[string
 	if len(out) == 0 && original.SignalType == "log" {
 		if original.TimestampNano > 0 {
 			out["timestamp"] = wireTimestamp(original.TimestampNano)
-		} else if original.SeverityNumber > 0 && original.SeverityNumber <= 24 {
+		}
+		if original.SeverityNumber > 0 && original.SeverityNumber <= 24 {
 			out["severity_number"] = original.SeverityNumber
 		}
 	}
