@@ -1,7 +1,9 @@
 package paired
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -12,8 +14,8 @@ import (
 
 // Suspect bodies are withheld in full: structured, escaped and multiline
 // credentials must never survive a partial replacement.
-var credentialKey = regexp.MustCompile(`(?i)(authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?key|cookie|connection[_ -]?string|signature|private[_ -]?key|^sig$)`)
-var credentialBody = regexp.MustCompile(`(?is)(authorization\s*[:=]|bearer\s+\S+|basic\s+\S+|(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_ -]?key|credential|cookie|private[_ -]?key)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
+var credentialKey = regexp.MustCompile(`(?i)(authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?key|cookie|connection[_ -]?string|signature|session[_ -]?(?:id|key|token)|^auth$|private[_ -]?key|^sig$)`)
+var credentialBody = regexp.MustCompile(`(?is)(authorization\s*[:=]|bearer\s+\S+|basic\s+\S+|(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_ -]?(?:key|token)|session[_ -]?(?:id|key|token)|auth|credential|cookie|private[_ -]?key)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
 
 func (c *Client) logAllowed(service string) bool {
 	c.captureMu.RLock()
@@ -54,7 +56,13 @@ func (c *Client) addLog(out map[string]any, body string) {
 	// Decode JSON escapes before detecting credentials. If decoding fails, the
 	// conservative text matcher still applies (including escaped key names).
 	var value any
-	parsed := json.Unmarshal([]byte(body), &value) == nil
+	decoder := json.NewDecoder(bytes.NewBufferString(body))
+	decoder.UseNumber()
+	parsed := decoder.Decode(&value) == nil
+	var extra any
+	if decoder.Decode(&extra) != io.EOF {
+		parsed = false
+	}
 	redacted := false
 	if parsed {
 		var scrub func(any) any

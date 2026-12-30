@@ -3,7 +3,6 @@ package paired
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -88,11 +87,7 @@ func TestDecodedOTLPLogEvidence(t *testing.T) {
 	}
 	outbound := c.Evidence(original, extracted)
 	encoded, _ := json.Marshal(outbound)
-	if os.Getenv("KEENSOC_EVIDENCE_FIXTURE") == "1" {
-		if err := os.WriteFile("/tmp/ks-go-event.json", encoded, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+
 	if strings.Contains(string(encoded), "private-value") || !strings.Contains(string(encoded), "login failed") {
 		t.Fatal("outbound evidence invalid")
 	}
