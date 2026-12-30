@@ -110,6 +110,7 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 		defer close(drained)
 		for event := range events {
 			rule := engine.Lookup(event.ServiceName)
+			original := event
 			if edge != nil {
 				event = edge.Prepare(event)
 				edge.Observe(event, rule != nil)
@@ -130,7 +131,7 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 				if fields == nil {
 					continue
 				}
-				fields = paired.Project(fields)
+				fields = edge.Evidence(original, fields)
 				if len(fields) == 0 {
 					continue
 				}

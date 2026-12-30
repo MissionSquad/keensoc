@@ -64,8 +64,36 @@ func (c *Client) Batch(ctx context.Context, payload any) error {
 	if !ok {
 		return errors.New("invalid batch")
 	}
+	c.captureMu.RLock()
+	defer c.captureMu.RUnlock()
+	allowed := time.Now().Before(c.captureUntil) && c.captureServices[b.Service]
 	for i := range b.Events {
-		b.Events[i] = Project(b.Events[i])
+		original := b.Events[i]
+		b.Events[i] = Project(original)
+		if allowed {
+			if body, ok := original["log_body"].(string); ok {
+				c.addLog(b.Events[i], body)
+				if original["log_redacted"] == true {
+					b.Events[i]["log_redacted"] = true
+				}
+				if original["log_truncated"] == true {
+					b.Events[i]["log_truncated"] = true
+				}
+			}
+		}
+
+	}
+	// Evidence is optional. Remove it from the end until the transport budget
+	// fits, preserving the original normalized events instead of rejecting them.
+	encoded, _ := json.Marshal(b)
+	size := len(encoded)
+	for i := len(b.Events) - 1; size > 1800000 && i >= 0; i-- {
+		before, _ := json.Marshal(b.Events[i])
+		delete(b.Events[i], "log_body")
+		delete(b.Events[i], "log_truncated")
+		delete(b.Events[i], "log_redacted")
+		after, _ := json.Marshal(b.Events[i])
+		size -= len(before) - len(after)
 	}
 	return c.enqueue(ctx, "batches", b.Service, map[string]any{"events": b.Events, "event_count": len(b.Events)})
 }
