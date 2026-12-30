@@ -95,6 +95,16 @@ func (c *Client) Batch(ctx context.Context, payload any) error {
 		after, _ := json.Marshal(b.Events[i])
 		size -= len(before) - len(after)
 	}
+	retained := b.Events[:0]
+	for _, event := range b.Events {
+		if len(event) > 0 {
+			retained = append(retained, event)
+		}
+	}
+	b.Events = retained
+	if len(b.Events) == 0 {
+		return nil
+	}
 	return c.enqueue(ctx, "batches", b.Service, map[string]any{"events": b.Events, "event_count": len(b.Events)})
 }
 
