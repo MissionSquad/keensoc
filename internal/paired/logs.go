@@ -14,10 +14,10 @@ import (
 
 // Suspect bodies are withheld in full: structured, escaped and multiline
 // credentials must never survive a partial replacement.
-const credentialNames = `authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?(?:key|token)|cookie|connection[_ -]?string|signature|session[_ -]?(?:id|key|token)|auth|private[_ -]?key|sig`
+const credentialNames = `authorization|password|passwd|pwd|secret|token|api[_ -]?key|credential|access[_ -]?(?:key|token)|cookie|connection[_ -]?string|signature|session[_ -]?(?:id|key|token)|private[_ -]?key`
 
-var credentialKey = regexp.MustCompile(`(?i)(?:` + credentialNames + `)`)
-var credentialBody = regexp.MustCompile(`(?is)(bearer\s+\S+|basic\s+\S+|\b(?:` + credentialNames + `)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
+var credentialKey = regexp.MustCompile(`(?i)(?:` + credentialNames + `|^auth$|^sig$)`)
+var credentialBody = regexp.MustCompile(`(?is)(bearer\s+\S+|basic\s+\S+|(?:\b|_)(?:` + credentialNames + `|auth|sig)\s*["']?\s*[:=]\s*\S+|-----BEGIN|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)`)
 
 // Inspect escaped fragments conservatively even when they are embedded in
 // ordinary text rather than a complete JSON document. Removing escape slashes

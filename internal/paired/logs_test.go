@@ -105,6 +105,10 @@ func TestEscapedAndSignedCredentialsAreRedacted(t *testing.T) {
 		`authorization=hidden`,
 		`session_id=hidden`,
 		`access_token=hidden`,
+		`refresh_token=hidden`,
+		`id_token=hidden`,
+		`client_secret=hidden`,
+		`db_password=hidden`,
 	} {
 		for _, structured := range []bool{false, true} {
 			input := body
@@ -121,6 +125,21 @@ func TestEscapedAndSignedCredentialsAreRedacted(t *testing.T) {
 			if structured && !strings.Contains(string(encoded), "useful") {
 				t.Fatal("safe JSON neighbor removed")
 			}
+		}
+	}
+}
+
+func TestDiagnosticJSONKeysSurvive(t *testing.T) {
+	c := &Client{}
+	c.setCapture([]string{"auth"})
+	event := otlp.Event{ServiceName: "auth", SignalType: "log", Body: `{"author":"operator","signal":"log","message":"session started"}`}
+	out := c.Evidence(event, map[string]any{"severity_number": 17})
+	if out["log_redacted"] != nil {
+		t.Fatal("ordinary diagnostic keys redacted")
+	}
+	for _, value := range []string{"operator", "log", "session started"} {
+		if !strings.Contains(out["log_body"].(string), value) {
+			t.Fatal("diagnostic context lost")
 		}
 	}
 }
