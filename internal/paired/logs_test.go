@@ -3,6 +3,7 @@ package paired
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,16 @@ func TestLogEvidence(t *testing.T) {
 	body := c.Evidence(original, fields)["log_body"].(string)
 	if strings.Contains(body, "hidden") || !strings.Contains(body, "login failed") {
 		t.Fatal("JSON redaction lost safe context")
+	}
+	for _, body := range []string{"session started", "auth failed", "token validation failed"} {
+		original.Body = body
+		if c.Evidence(original, fields)["log_body"] != body {
+			t.Fatal("ordinary log redacted")
+		}
+	}
+	original.Body = `{"password":"hidden","password":"also-hidden","message":"safe"}`
+	if strings.Contains(c.Evidence(original, fields)["log_body"].(string), "hidden") {
+		t.Fatal("duplicate credential key leaked")
 	}
 	original.Body = strings.Repeat("界", 4000)
 	evidence := c.Evidence(original, fields)
@@ -77,6 +88,11 @@ func TestDecodedOTLPLogEvidence(t *testing.T) {
 	}
 	outbound := c.Evidence(original, extracted)
 	encoded, _ := json.Marshal(outbound)
+	if os.Getenv("KEENSOC_EVIDENCE_FIXTURE") == "1" {
+		if err := os.WriteFile("/tmp/ks-go-event.json", encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if strings.Contains(string(encoded), "private-value") || !strings.Contains(string(encoded), "login failed") {
 		t.Fatal("outbound evidence invalid")
 	}

@@ -85,14 +85,15 @@ func (c *Client) Batch(ctx context.Context, payload any) error {
 	}
 	// Evidence is optional. Remove it from the end until the transport budget
 	// fits, preserving the original normalized events instead of rejecting them.
-	for i := len(b.Events) - 1; i >= 0; i-- {
-		encoded, _ := json.Marshal(b)
-		if len(encoded) <= 1800000 {
-			break
-		}
+	encoded, _ := json.Marshal(b)
+	size := len(encoded)
+	for i := len(b.Events) - 1; size > 1800000 && i >= 0; i-- {
+		before, _ := json.Marshal(b.Events[i])
 		delete(b.Events[i], "log_body")
 		delete(b.Events[i], "log_truncated")
 		delete(b.Events[i], "log_redacted")
+		after, _ := json.Marshal(b.Events[i])
+		size -= len(before) - len(after)
 	}
 	return c.enqueue(ctx, "batches", b.Service, map[string]any{"events": b.Events, "event_count": len(b.Events)})
 }
