@@ -136,6 +136,9 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 					continue
 				}
 				fields = edge.Evidence(original, fields)
+				if digest := rule.RoutineRule(event, message); digest != "" && fields["log_body"] != nil {
+					fields["routine_rule"] = digest
+				}
 				if len(fields) == 0 {
 					continue
 				}

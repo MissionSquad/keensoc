@@ -73,6 +73,9 @@ func (c *Client) Batch(ctx context.Context, payload any) error {
 		if allowed {
 			if body, ok := original["log_body"].(string); ok {
 				c.addLog(b.Events[i], body)
+				if marker, ok := original["routine_rule"].(string); ok && len(marker) == 64 && original["log_truncated"] != true && original["log_redacted"] != true && b.Events[i]["log_body"] != nil && b.Events[i]["log_redacted"] == nil && b.Events[i]["log_truncated"] == nil {
+					b.Events[i]["routine_rule"] = marker
+				}
 				if original["log_redacted"] == true {
 					b.Events[i]["log_redacted"] = true
 				}
@@ -90,6 +93,7 @@ func (c *Client) Batch(ctx context.Context, payload any) error {
 	for i := len(b.Events) - 1; size > 1800000 && i >= 0; i-- {
 		before, _ := json.Marshal(b.Events[i])
 		delete(b.Events[i], "log_body")
+		delete(b.Events[i], "routine_rule")
 		delete(b.Events[i], "log_truncated")
 		delete(b.Events[i], "log_redacted")
 		after, _ := json.Marshal(b.Events[i])

@@ -316,3 +316,39 @@ extraction:
 		t.Fatal("capture revocation ignored")
 	}
 }
+
+func TestRoutineFilterBindsToRuleAndDoesNotDrop(t *testing.T) {
+	const src = `version: "1.0"
+service_name: reports
+filtering:
+  include_conditions: ["signal_type == 'log'"]
+  routine_conditions: ["severity_number <= 9 && log_message == 'daily report complete'"]
+extraction:
+  fields: {timestamp: time_unix_nano}
+`
+	engine, _ := filter.New()
+	r, err := engine.CompileAndValidate(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := otlp.Event{SignalType: "log", ServiceName: "reports", SeverityNumber: 9}
+	msg := "daily report complete"
+	if r.RoutineRule(event, msg) != digest(src) {
+		t.Fatal("marker not bound to service rule")
+	}
+	if got, err := r.EvaluateWithMessage(event, msg); err != nil || got == nil {
+		t.Fatal("routine row lost")
+	}
+	if r.RoutineRule(event, "") != "" || r.RoutineRule(event, msg+" rejected") != "" {
+		t.Fatal("unreviewed input marked routine")
+	}
+	event.SeverityNumber = 17
+	if r.RoutineRule(event, msg) != "" {
+		t.Fatal("severity mismatch")
+	}
+	event.ServiceName = "other"
+	event.SeverityNumber = 9
+	if r.RoutineRule(event, msg) != "" {
+		t.Fatal("unrelated service")
+	}
+}

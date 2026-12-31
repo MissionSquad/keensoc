@@ -2,6 +2,7 @@
 package filter
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,8 @@ type Engine struct {
 type CompiledServiceRule struct {
 	ServiceName        string
 	UsesLogMessage     bool
+	routine            []cel.Program
+	ruleDigest         string
 	BatchSize          int
 	Window             time.Duration
 	includes, excludes []cel.Program
@@ -125,6 +128,20 @@ func (e *Engine) CompileAndValidate(src string) (*CompiledServiceRule, error) {
 		}
 		r.excludes = append(r.excludes, p)
 	}
+	if len(c.Filtering.Routine) > 32 {
+		return nil, fmt.Errorf("too many routine conditions")
+	}
+	for i, src := range c.Filtering.Routine {
+		p, err := compile(src, true)
+		if err != nil {
+			return nil, fmt.Errorf("filtering.routine_conditions[%d]: invalid CEL expression or result type", i)
+		}
+		r.routine = append(r.routine, p)
+	}
+	if len(r.routine) > 0 {
+		r.ruleDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(src)))
+		r.UsesLogMessage = true
+	}
 	for name, src := range c.Extraction.Fields {
 		if name == "" {
 			return nil, fmt.Errorf("field name is empty")
@@ -147,6 +164,29 @@ func (e *Engine) Lookup(name string) *CompiledServiceRule {
 	defer e.mu.RUnlock()
 	return e.rules[name]
 }
+func activation(ev otlp.Event, message string) map[string]any {
+	return map[string]any{"signal_type": ev.SignalType, "service_name": ev.ServiceName, "time_unix_nano": ev.TimestampNano, "severity_number": ev.SeverityNumber, "body": ev.Body, "attributes": ev.Attributes, "resource_attrs": ev.ResourceAttrs, "log_message": message}
+}
+
+// RoutineRule runs only on retained logs. Errors or missing messages leave
+// the record eligible for ordinary screening, never dropped or pre-cleared.
+func (r *CompiledServiceRule) RoutineRule(ev otlp.Event, message string) string {
+	if ev.SignalType != "log" || ev.ServiceName != r.ServiceName || message == "" || len(r.routine) == 0 {
+		return ""
+	}
+	vars := activation(ev, message)
+	for _, p := range r.routine {
+		result, _, err := p.Eval(vars)
+		if err != nil {
+			return ""
+		}
+		if result == types.True {
+			return r.ruleDigest
+		}
+	}
+	return ""
+}
+
 func (r *CompiledServiceRule) Evaluate(ev otlp.Event) (map[string]any, error) {
 	return r.EvaluateWithMessage(ev, "")
 }
@@ -167,8 +207,7 @@ func (r *CompiledServiceRule) EvaluateDetailed(ev otlp.Event) (result map[string
 	return r.evaluate(ev, true, "")
 }
 func (r *CompiledServiceRule) evaluate(ev otlp.Event, explain bool, message string) (result map[string]any, reason string, failure error) {
-	vars := map[string]any{"signal_type": ev.SignalType, "service_name": ev.ServiceName, "time_unix_nano": ev.TimestampNano, "severity_number": ev.SeverityNumber, "body": ev.Body, "attributes": ev.Attributes, "resource_attrs": ev.ResourceAttrs}
-	vars["log_message"] = message
+	vars := activation(ev, message)
 	matches := func(p cel.Program) (bool, error) {
 		v, _, err := p.Eval(vars)
 		if err != nil {
