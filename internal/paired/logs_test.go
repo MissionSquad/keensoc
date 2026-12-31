@@ -352,3 +352,24 @@ extraction:
 		t.Fatal("unrelated service")
 	}
 }
+
+func TestDraftCountsIsolated(t *testing.T) {
+	c := &Client{}
+	c.setCapture([]string{"worker"})
+	e, _ := filter.New()
+	rule, err := e.CompileAndValidate("version: \"1.0\"\nservice_name: worker\nfiltering:\n  include_conditions: [\"signal_type == 'log'\"]\n  exclude_conditions: [\"log_message == 'probe'\"]\n  routine_conditions: [\"log_message == 'ok'\"]\nextraction:\n  fields:\n    timestamp: time_unix_nano\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.previews = map[string]*preview{"worker": {validation{Preview: &previewCounts{}}, rule, time.Now().Add(time.Minute)}}
+	for _, v := range []string{"probe", "ok", "alert"} {
+		c.Prepare(otlp.Event{ServiceName: "worker", SignalType: "log", Body: v})
+	}
+	snapshot := c.proofs()
+	for i := 0; i < 110; i++ {
+		c.Prepare(otlp.Event{ServiceName: "worker", SignalType: "log", Body: "probe"})
+	}
+	if *snapshot[0].Preview != (previewCounts{3, 1, 1, 0}) || c.proofs()[0].Preview.Evaluated != 100 || c.Dropped.Load() != 0 {
+		t.Fatal("preview leaked or miscounted events")
+	}
+}
