@@ -121,7 +121,11 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 				}
 				continue
 			}
-			fields, err := rule.Evaluate(event)
+			var message string
+			if edge != nil && rule.UsesLogMessage {
+				message = edge.FilterMessage(original)
+			}
+			fields, err := rule.EvaluateWithMessage(event, message)
 			if err != nil {
 				slog.Warn("event evaluation failed", "service", event.ServiceName, "error", err)
 				continue
@@ -132,6 +136,9 @@ func serve(ctx context.Context, cfg config.Config, db *sql.DB, engine *filter.En
 					continue
 				}
 				fields = edge.Evidence(original, fields)
+				if digest := rule.RoutineRule(event, message); digest != "" && fields["log_body"] != nil {
+					fields["routine_rule"] = digest
+				}
 				if len(fields) == 0 {
 					continue
 				}

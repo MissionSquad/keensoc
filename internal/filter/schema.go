@@ -6,6 +6,7 @@ type config struct {
 	Filtering   struct {
 		Include []string `yaml:"include_conditions"`
 		Exclude []string `yaml:"exclude_conditions"`
+		Routine []string `yaml:"routine_conditions"`
 	} `yaml:"filtering"`
 	Extraction struct {
 		Fields map[string]string `yaml:"fields"`

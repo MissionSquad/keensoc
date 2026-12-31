@@ -255,3 +255,100 @@ extraction:
 		t.Fatal("null fallback retained or real metadata lost", out)
 	}
 }
+
+func TestFilterMessageIsServiceScopedAndNeverExtracted(t *testing.T) {
+	c := &Client{}
+	c.setCapture([]string{"worker"})
+	engine, err := filter.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const src = `version: "1.0"
+service_name: worker
+filtering:
+  include_conditions: ["signal_type == 'log'"]
+  exclude_conditions: ["severity_number <= 9 && log_message.matches('^scheduled probe [0-9]+$')"]
+extraction:
+  fields:
+    timestamp: time_unix_nano
+    host: body
+`
+	r, err := engine.CompileAndValidate(src)
+	if err != nil || !r.UsesLogMessage {
+		t.Fatal(err)
+	}
+	if _, err = engine.CompileAndValidate(strings.Replace(src, "host: body", "host: log_message", 1)); err == nil {
+		t.Fatal("log_message allowed in extraction")
+	}
+	ev := otlp.Event{ServiceName: "worker", SignalType: "log", Body: "scheduled probe 7", SeverityNumber: 9}
+	eval := func() map[string]any {
+		f, err := r.EvaluateWithMessage(c.Prepare(ev), c.FilterMessage(ev))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	if eval() != nil {
+		t.Fatal("approved exclusion did not match")
+	}
+	ev.SeverityNumber = 17
+	if fields := eval(); fields == nil || fields["host"] != "" {
+		t.Fatal("warning lost or message leaked")
+	}
+	ev.SeverityNumber = 9
+	for _, s := range []string{"scheduled probe 7 attack", "scheduled probe 7 password=hidden", strings.Repeat("x", 8193), `{"password":"hidden"}`} {
+		ev.Body = s
+		if eval() == nil {
+			t.Fatal("inexact log matched")
+		}
+		if s != "scheduled probe 7 attack" && c.FilterMessage(ev) != "" {
+			t.Fatal("sensitive or partial message exposed")
+		}
+	}
+	ev.Body = "scheduled probe 7"
+	ev.ServiceName = "other"
+	if c.FilterMessage(ev) != "" {
+		t.Fatal("other service")
+	}
+	ev.ServiceName = "worker"
+	c.setCapture(nil)
+	if eval() == nil {
+		t.Fatal("capture revocation ignored")
+	}
+}
+
+func TestRoutineFilterBindsToRuleAndDoesNotDrop(t *testing.T) {
+	const src = `version: "1.0"
+service_name: reports
+filtering:
+  include_conditions: ["signal_type == 'log'"]
+  routine_conditions: ["severity_number <= 9 && log_message == 'daily report complete'"]
+extraction:
+  fields: {timestamp: time_unix_nano}
+`
+	engine, _ := filter.New()
+	r, err := engine.CompileAndValidate(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := otlp.Event{SignalType: "log", ServiceName: "reports", SeverityNumber: 9}
+	msg := "daily report complete"
+	if r.RoutineRule(event, msg) != digest(src) {
+		t.Fatal("marker not bound to service rule")
+	}
+	if got, err := r.EvaluateWithMessage(event, msg); err != nil || got == nil {
+		t.Fatal("routine row lost")
+	}
+	if r.RoutineRule(event, "") != "" || r.RoutineRule(event, msg+" rejected") != "" {
+		t.Fatal("unreviewed input marked routine")
+	}
+	event.SeverityNumber = 17
+	if r.RoutineRule(event, msg) != "" {
+		t.Fatal("severity mismatch")
+	}
+	event.ServiceName = "other"
+	event.SeverityNumber = 9
+	if r.RoutineRule(event, msg) != "" {
+		t.Fatal("unrelated service")
+	}
+}
