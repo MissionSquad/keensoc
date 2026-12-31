@@ -289,3 +289,7 @@ exclude_conditions:
 The variable is unavailable to field extraction. Existing rules keep the same behavior. Metadata-only simulations cannot verify how often text conditions will match. Check the actual filtered count after activation. Excluded events do not reach Keensoc. Roll back the service revision to revoke the filter. Upgrade the gateway before proposing these expressions and remove them before downgrading.
 
 For evidence that should stay searchable, put CEL expressions under `filtering.routine_conditions` instead of excluding the record. A match on a complete captured log identifies the approved service rule to Keensoc API 0.2.27 or later. It preserves the message and network observation. Filter routine activity and automatic dismissal must both be enabled. No such conditions ship by default. Deploy the compatible API and gateway before using this field. The learning samples contain no log messages, so test predicates on representative logs before activation.
+
+### Manual rule preview (0.1.8)
+
+When the API requests a preview on a pending manual rule, the paired gateway tests up to 100 incoming logs for that service until the next heartbeat (at most one minute). Only counts are returned with the candidate revision and digest. Routine matches describe the rule, subject to workspace screening policy. No sample is stored. The installed rule remains authoritative.

@@ -24,7 +24,7 @@ import (
 	"github.com/MissionSquad/keensoc/internal/sampler"
 )
 
-var Version = "0.1.7"
+var Version = "0.1.8"
 var denied = errors.New("gateway credential rejected")
 
 const maxCounterServices = 256
@@ -41,6 +41,8 @@ type serviceCounter struct {
 	Dropped   uint64 `json:"dropped"`
 }
 type Client struct {
+	previewMu           sync.Mutex
+	previews            map[string]*preview
 	captureMu           sync.RWMutex
 	captureUntil        time.Time
 	captureServices     map[string]bool
@@ -66,6 +68,7 @@ type Client struct {
 	learning            sync.Map
 }
 type revision struct {
+	Preview      bool
 	SampleEvents []otlp.Event
 	ServiceName  string
 	Mode         string
@@ -80,12 +83,13 @@ type simulation struct {
 	Reasons   []string `json:"reasons"`
 }
 type validation struct {
-	Simulation  *simulation `json:"simulation,omitempty"`
-	ServiceName string      `json:"serviceName"`
-	Revision    int64       `json:"revision"`
-	Digest      string      `json:"digest"`
-	Valid       bool        `json:"valid"`
-	Error       string      `json:"error,omitempty"`
+	Preview     *previewCounts `json:"preview,omitempty"`
+	Simulation  *simulation    `json:"simulation,omitempty"`
+	ServiceName string         `json:"serviceName"`
+	Revision    int64          `json:"revision"`
+	Digest      string         `json:"digest"`
+	Valid       bool           `json:"valid"`
+	Error       string         `json:"error,omitempty"`
 }
 type response struct {
 	LogCaptureServices []string `json:"logCaptureServices"`
@@ -228,7 +232,9 @@ func (c *Client) Prepare(event otlp.Event) otlp.Event {
 		}
 		c.counterMu.Unlock()
 	}
-	return Sanitize(event)
+	projected := Sanitize(event)
+	c.observeDraft(event, projected)
+	return projected
 }
 
 // Evaluated counts actual CEL outcomes, never ingestion losses or evaluation errors.
@@ -315,8 +321,8 @@ func (c *Client) heartbeat(ctx context.Context) error {
 		"celDroppedPerSec":          float64(d-c.drops) / window,
 		"batchesDispatchedLastHour": batches, "windowSeconds": window, "queueLost": m.QueueLost,
 	}
-	if len(c.validations) > 0 {
-		body["validations"] = c.validations
+	if proofs := c.proofs(); len(proofs) > 0 {
+		body["validations"] = proofs
 	}
 	if c.gateway != "" {
 		body["gatewayId"] = c.gateway
@@ -365,8 +371,9 @@ func (c *Client) heartbeat(ctx context.Context) error {
 	// A candidate may compile successfully but only an approved revision can
 	// alter local rules. Bind each result to the exact bytes and revision.
 	c.validations = c.validations[:0]
+	drafts := map[string]*preview{}
 	for _, r := range reply.CandidateConfigs {
-		if len(c.validations) >= 50 {
+		if len(c.validations)+len(drafts) >= 25 {
 			break
 		}
 		if !validName(r.ServiceName) || r.Revision <= 0 || r.Digest != digest(r.YAMLConfig) {
@@ -378,6 +385,11 @@ func (c *Client) heartbeat(ctx context.Context) error {
 			result.Error = safeCompileError(err)
 			slog.Warn("candidate rejected", "service", r.ServiceName, "revision", r.Revision, "code", result.Error)
 		} else {
+			if r.Preview && r.SampleEvents == nil {
+				result.Preview = &previewCounts{}
+				drafts[r.ServiceName] = &preview{result, compiled, time.Now().Add(time.Minute)}
+				continue
+			}
 			if r.SampleEvents != nil {
 				result.Simulation = &simulation{Evaluated: len(r.SampleEvents), Matched: []int{}, Errors: []int{}, Reasons: []string{}}
 				for i, event := range r.SampleEvents {
@@ -403,6 +415,9 @@ func (c *Client) heartbeat(ctx context.Context) error {
 		}
 		c.validations = append(c.validations, result)
 	}
+	c.previewMu.Lock()
+	c.previews = drafts
+	c.previewMu.Unlock()
 	for _, r := range reply.UpdatedConfigs {
 		if !validName(r.ServiceName) {
 			continue

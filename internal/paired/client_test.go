@@ -131,8 +131,8 @@ func TestProtocolReplayAndScope(t *testing.T) {
 	}
 	bad := strings.Replace(yaml, "severity_number >= 17", "severity_number >= secret_operand", 1)
 	candidates, _ := json.Marshal(map[string]any{"gatewayId": "A", "success": true, "candidateConfigs": []revision{
-		{nil, "auth", "PENDING_APPROVAL", 2, digest(bad), bad},
-		{[]otlp.Event{{ServiceName: "auth", SeverityNumber: 17, Attributes: map[string]any{"client.address": "203.0.113.1"}, ResourceAttrs: map[string]any{}}, {ServiceName: "other"}}, "auth", "PENDING_APPROVAL", 3, digest(yaml), yaml},
+		{false, nil, "auth", "PENDING_APPROVAL", 2, digest(bad), bad},
+		{false, []otlp.Event{{ServiceName: "auth", SeverityNumber: 17, Attributes: map[string]any{"client.address": "203.0.113.1"}, ResourceAttrs: map[string]any{}}, {ServiceName: "other"}}, "auth", "PENDING_APPROVAL", 3, digest(yaml), yaml},
 	}})
 	replies <- string(candidates)
 	if err := c.heartbeat(ctx); err != nil {
@@ -167,7 +167,7 @@ func TestProtocolReplayAndScope(t *testing.T) {
 	if rule == nil {
 		t.Fatal("missing active config")
 	}
-	for _, r := range []revision{{nil, "auth", "ACTIVE", 3, digest(yaml), yaml}, {nil, "auth", "ACTIVE", 4, digest(yaml + "\n"), yaml + "\n"}, {nil, "auth", "ACTIVE", 5, "bad", yaml}, {nil, "auth", "PENDING_APPROVAL", 5, digest(yaml), yaml}, {nil, "wrong", "ACTIVE", 5, digest(yaml), yaml}, {nil, "auth", "ACTIVE", 5, digest("bad"), "bad"}} {
+	for _, r := range []revision{{false, nil, "auth", "ACTIVE", 3, digest(yaml), yaml}, {false, nil, "auth", "ACTIVE", 4, digest(yaml + "\n"), yaml + "\n"}, {false, nil, "auth", "ACTIVE", 5, "bad", yaml}, {false, nil, "auth", "PENDING_APPROVAL", 5, digest(yaml), yaml}, {false, nil, "wrong", "ACTIVE", 5, digest(yaml), yaml}, {false, nil, "auth", "ACTIVE", 5, digest("bad"), "bad"}} {
 		if c.apply(ctx, r) == nil || engine.Lookup("auth") != rule {
 			t.Fatal("invalid update applied", r)
 		}
