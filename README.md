@@ -271,8 +271,19 @@ Deploy the log-evidence API before gateway image `ghcr.io/missionsquad/keensoc:0
 
 ### Gateway 0.1.6: actual messages and observed metadata
 
-The control plane includes active services in `logCaptureServices` by default unless capture is explicitly disabled in product settings. Gateways still fail closed until a successful heartbeat and expire stale approvals after 90 seconds. Matched log messages are central decision evidence: `log_body` contains bounded, credential-redacted actual OTLP body text, independently of generated metadata. Body text remains excluded from learning and CEL.
+The control plane includes active services in `logCaptureServices` by default unless capture is explicitly disabled in product settings. Gateways still fail closed until a successful heartbeat and expire stale approvals after 90 seconds. Matched log messages are central decision evidence: `log_body` contains bounded, credential-redacted actual OTLP body text, independently of generated metadata. Body text remains excluded from learning and field extraction.
 
 Approved CEL can select the existing sanitized `attributes` and `resource_attrs` maps (including `host.name`, `event.type`, `event.outcome`, `http.response.status_code`, `http.status_code`, `user.id`, `enduser.id`, and `client.address`). Absent values should be omitted, never synthesized from signal type. Gateways suppress unobserved `event_type: log` and `host: unattributed` placeholders, status zero and unset outcomes, preserving actual observed values. If a matched log's metadata becomes empty, exact source nanoseconds or meaningful source severity retain context; approved log evidence survives independently. Filtered events stay filtered. Deploy the compatible API before gateway image/tag `0.1.6` / `v0.1.6`.
 
 Legacy approved rules that already select placeholder fields recover only their corresponding observed, sanitized source metadata: host from `host.name`, event type/outcome from `event.type`/`event.outcome`, and HTTP status from `http.response.status_code` or `http.status_code`. Fields absent from the approved extraction remain absent. Optional CEL `null` results are omitted. Revoking capture before enqueue removes body-only events rather than sending empty events; substantive selected metadata remains deliverable.
+
+### Service filters in paired gateway 0.1.7
+
+Use the existing service YAML include and exclude conditions. The new CEL string variable `log_message` is the complete, credential-checked message for a log with active capture. It is empty for absent, redacted, truncated or unavailable bodies and in metadata-only simulations. Test for a nonempty message before matching. Prefer anchored patterns and guard severity and outcome. For example, to remove an isolated, expected diagnostic in one service:
+
+```yaml
+exclude_conditions:
+  - "log_message != '' && log_message == 'Scheduled probe complete' && severity_number <= 9"
+```
+
+The variable is unavailable to field extraction. Existing rules keep the same behavior. Metadata-only simulations cannot verify how often text conditions will match. Check the actual filtered count after activation. Excluded events do not reach Keensoc. Roll back the service revision to revoke the filter. Upgrade the gateway before proposing these expressions and remove them before downgrading.

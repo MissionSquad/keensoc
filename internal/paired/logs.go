@@ -45,8 +45,23 @@ func (c *Client) setCapture(services []string) {
 	c.captureUntil = time.Now().Add(90 * time.Second)
 }
 
-// Evidence is called only after an approved CEL rule has matched. The input
-// body is never added to the CEL activation, sampling or rule extraction.
+// FilterMessage returns only complete, non-sensitive captured messages.
+// Missing, expired, redacted or oversized evidence cannot match a non-empty rule.
+func (c *Client) FilterMessage(original otlp.Event) string {
+	if original.SignalType != "log" || !c.logAllowed(original.ServiceName) || !utf8.ValidString(original.Body) {
+		return ""
+	}
+	fields := map[string]any{}
+	c.addLog(fields, original.Body)
+	if fields["log_redacted"] == true || fields["log_truncated"] == true {
+		return ""
+	}
+	message, _ := fields["log_body"].(string)
+	return message
+}
+
+// Evidence is called only after an approved CEL rule has matched. The original
+// body remains inaccessible to sampling and rule extraction.
 func (c *Client) Evidence(original otlp.Event, fields map[string]any) map[string]any {
 	if fields == nil {
 		return nil

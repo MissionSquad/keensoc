@@ -23,12 +23,14 @@ import (
 )
 
 type Engine struct {
-	env   *cel.Env
-	mu    sync.RWMutex
-	rules map[string]*CompiledServiceRule
+	env        *cel.Env
+	conditions *cel.Env
+	mu         sync.RWMutex
+	rules      map[string]*CompiledServiceRule
 }
 type CompiledServiceRule struct {
 	ServiceName        string
+	UsesLogMessage     bool
 	BatchSize          int
 	Window             time.Duration
 	includes, excludes []cel.Program
@@ -57,7 +59,11 @@ func New() (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{env: env, rules: map[string]*CompiledServiceRule{}}, nil
+	conditions, err := env.Extend(cel.Variable("log_message", cel.StringType))
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{env: env, conditions: conditions, rules: map[string]*CompiledServiceRule{}}, nil
 }
 func (e *Engine) CompileAndValidate(src string) (*CompiledServiceRule, error) {
 	var c config
@@ -90,14 +96,20 @@ func (e *Engine) CompileAndValidate(src string) (*CompiledServiceRule, error) {
 		r.Window = time.Duration(*c.Routing.Window) * time.Second
 	}
 	compile := func(src string, boolean bool) (cel.Program, error) {
-		a, issues := e.env.Compile(src)
+		env := e.env
+		if boolean {
+			env = e.conditions
+			// Only a hint for avoiding a second redaction pass on metadata-only rules.
+			r.UsesLogMessage = r.UsesLogMessage || strings.Contains(src, "log_message")
+		}
+		a, issues := env.Compile(src)
 		if issues.Err() != nil {
 			return nil, issues.Err()
 		}
 		if boolean && a.OutputType() != cel.BoolType {
 			return nil, fmt.Errorf("condition must return bool")
 		}
-		return e.env.Program(a, cel.CostLimit(10000))
+		return env.Program(a, cel.CostLimit(10000))
 	}
 	for i, src := range c.Filtering.Include {
 		p, err := compile(src, true)
@@ -136,16 +148,27 @@ func (e *Engine) Lookup(name string) *CompiledServiceRule {
 	return e.rules[name]
 }
 func (r *CompiledServiceRule) Evaluate(ev otlp.Event) (map[string]any, error) {
-	result, _, err := r.evaluate(ev, false)
+	return r.EvaluateWithMessage(ev, "")
+}
+
+// EvaluateWithMessage exposes only the separately sanitized filter input.
+// Extraction is compiled in the original environment and evaluated without it.
+func (r *CompiledServiceRule) EvaluateWithMessage(ev otlp.Event, message string) (map[string]any, error) {
+	result, reason, err := r.evaluate(ev, false, message)
+	if err != nil && r.UsesLogMessage {
+		// Never propagate data-dependent CEL errors into gateway logs.
+		return nil, fmt.Errorf("message rule: %s", reason)
+	}
 	return result, err
 }
 
 // EvaluateDetailed shares the production evaluator and supplies safe condition attribution.
 func (r *CompiledServiceRule) EvaluateDetailed(ev otlp.Event) (result map[string]any, reason string, failure error) {
-	return r.evaluate(ev, true)
+	return r.evaluate(ev, true, "")
 }
-func (r *CompiledServiceRule) evaluate(ev otlp.Event, explain bool) (result map[string]any, reason string, failure error) {
+func (r *CompiledServiceRule) evaluate(ev otlp.Event, explain bool, message string) (result map[string]any, reason string, failure error) {
 	vars := map[string]any{"signal_type": ev.SignalType, "service_name": ev.ServiceName, "time_unix_nano": ev.TimestampNano, "severity_number": ev.SeverityNumber, "body": ev.Body, "attributes": ev.Attributes, "resource_attrs": ev.ResourceAttrs}
+	vars["log_message"] = message
 	matches := func(p cel.Program) (bool, error) {
 		v, _, err := p.Eval(vars)
 		if err != nil {
@@ -186,6 +209,7 @@ func (r *CompiledServiceRule) evaluate(ev otlp.Event, explain bool) (result map[
 	if !included {
 		return nil, "No include matched", nil
 	}
+	delete(vars, "log_message")
 	result = map[string]any{}
 	for name, p := range r.fields {
 		v, _, err := p.Eval(vars)
